@@ -1,3 +1,5 @@
 *.exe
 *.pdb
 *.properties
+dist/
+__pycache__/
