@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -31,6 +32,9 @@ class RuneLiteAccountManager : Form
     private Button _btnDeleteChar;
     private Button _btnLaunch;
     private Label _lblStatus;
+
+    private FileSystemWatcher _credsWatcher;
+    private string _lastAutoFilledName = "";
 
     private readonly Color _bgDark = Color.FromArgb(28, 30, 36);
     private readonly Color _cardDark = Color.FromArgb(39, 42, 51);
@@ -63,7 +67,48 @@ class RuneLiteAccountManager : Form
         Directory.CreateDirectory(_vaultDir);
 
         InitUI();
+        SetupCredsWatcher();
         RefreshAll();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && _credsWatcher != null)
+        {
+            _credsWatcher.Dispose();
+            _credsWatcher = null;
+        }
+        base.Dispose(disposing);
+    }
+
+    private void SetupCredsWatcher()
+    {
+        try
+        {
+            if (!Directory.Exists(_rlDataDir)) return;
+            _credsWatcher = new FileSystemWatcher(_rlDataDir, "credentials.properties")
+            {
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime,
+                EnableRaisingEvents = true
+            };
+            FileSystemEventHandler handler = (s, e) => SafeBeginInvoke(RefreshActiveStatus);
+            RenamedEventHandler renHandler = (s, e) => SafeBeginInvoke(RefreshActiveStatus);
+            _credsWatcher.Created += handler;
+            _credsWatcher.Changed += handler;
+            _credsWatcher.Deleted += handler;
+            _credsWatcher.Renamed += renHandler;
+        }
+        catch { }
+    }
+
+    private void SafeBeginInvoke(Action action)
+    {
+        try
+        {
+            if (IsHandleCreated && !IsDisposed)
+                BeginInvoke(action);
+        }
+        catch { }
     }
 
     private void InitUI()
@@ -186,11 +231,14 @@ class RuneLiteAccountManager : Form
             Location = new Point(12, 32),
             Size = new Size(306, 28),
             DropDownStyle = ComboBoxStyle.DropDownList,
+            DrawMode = DrawMode.OwnerDrawFixed,
+            ItemHeight = 22,
             BackColor = _inputDark,
             ForeColor = _textPrimary,
             FlatStyle = FlatStyle.Flat,
             Font = new Font("Segoe UI", 9.5f)
         };
+        _cmbCharacters.DrawItem += OnDrawComboItem;
         cardLaunch.Controls.Add(_cmbCharacters);
 
         _btnDeleteChar = CreateFlatButton("Delete", 326, 31, 84, 27, _red, Color.White);
@@ -226,9 +274,33 @@ class RuneLiteAccountManager : Form
         lnkFolder.Click += (s, e) =>
         {
             Directory.CreateDirectory(_vaultDir);
-            Process.Start("explorer.exe", _vaultDir);
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = _vaultDir,
+                UseShellExecute = true
+            });
         };
         Controls.Add(lnkFolder);
+    }
+
+    private void OnDrawComboItem(object sender, DrawItemEventArgs e)
+    {
+        bool selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+        Color bg = selected ? Color.FromArgb(55, 65, 81) : _inputDark;
+        using (var brush = new SolidBrush(bg))
+            e.Graphics.FillRectangle(brush, e.Bounds);
+
+        if (e.Index >= 0 && e.Index < _cmbCharacters.Items.Count)
+        {
+            string text = _cmbCharacters.Items[e.Index].ToString();
+            TextRenderer.DrawText(
+                e.Graphics,
+                text,
+                _cmbCharacters.Font,
+                new Rectangle(e.Bounds.X + 6, e.Bounds.Y, e.Bounds.Width - 12, e.Bounds.Height),
+                _textPrimary,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+        }
     }
 
     private Panel CreateCard(int x, int y, int w, int h)
@@ -266,14 +338,6 @@ class RuneLiteAccountManager : Form
 
     private void RefreshCaptureButton()
     {
-        if (!File.Exists(_settingsPath))
-        {
-            _btnToggleCreds.Text = "N/A";
-            _btnToggleCreds.BackColor = Color.FromArgb(75, 85, 99);
-            _btnToggleCreds.Enabled = false;
-            return;
-        }
-
         _btnToggleCreds.Enabled = true;
         bool isOn = IsCaptureOn();
         _btnToggleCreds.Text = isOn ? "ON" : "OFF";
@@ -288,8 +352,12 @@ class RuneLiteAccountManager : Form
             if (!string.IsNullOrEmpty(detected))
             {
                 _lblActiveStatus.Text = "Active file found: " + detected;
-                if (string.IsNullOrWhiteSpace(_txtCharName.Text))
+                string currentBox = (_txtCharName.Text ?? "").Trim();
+                if (string.IsNullOrEmpty(currentBox) || string.Equals(currentBox, _lastAutoFilledName, StringComparison.Ordinal))
+                {
                     _txtCharName.Text = detected;
+                    _lastAutoFilledName = detected;
+                }
             }
             else
             {
@@ -303,6 +371,11 @@ class RuneLiteAccountManager : Form
         {
             _lblActiveStatus.Text = "No active credentials.properties in .runelite";
             _lblActiveStatus.ForeColor = _textMuted;
+            if (string.Equals((_txtCharName.Text ?? "").Trim(), _lastAutoFilledName, StringComparison.Ordinal))
+            {
+                _txtCharName.Text = "";
+                _lastAutoFilledName = "";
+            }
             _btnSaveCurrent.Enabled = false;
             _btnRemoveActive.Enabled = false;
         }
@@ -334,14 +407,20 @@ class RuneLiteAccountManager : Form
             _btnLaunch.Enabled = false;
             _btnDeleteChar.Enabled = false;
         }
+        _cmbCharacters.Invalidate();
     }
 
     private void OnToggleCreds()
     {
         try
         {
+            Directory.CreateDirectory(_rlAppDir);
             var serializer = new JavaScriptSerializer();
-            var dict = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(_settingsPath, Encoding.UTF8));
+            Dictionary<string, object> dict = null;
+            if (File.Exists(_settingsPath))
+            {
+                dict = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(_settingsPath, Encoding.UTF8));
+            }
             if (dict == null) dict = new Dictionary<string, object>();
 
             var list = GetClientArgs(dict);
@@ -405,6 +484,7 @@ class RuneLiteAccountManager : Form
         {
             File.Copy(_activeCredsPath, destPath, true);
             _txtCharName.Text = "";
+            _lastAutoFilledName = "";
             RefreshCharacterList(safeName);
             SetStatus("Saved \"" + safeName + "\"!");
         }
@@ -430,6 +510,7 @@ class RuneLiteAccountManager : Form
         {
             File.Delete(_activeCredsPath);
             _txtCharName.Text = "";
+            _lastAutoFilledName = "";
             RefreshActiveStatus();
             SetStatus("Removed active credentials.properties.");
         }
@@ -492,6 +573,7 @@ class RuneLiteAccountManager : Form
         try
         {
             Directory.CreateDirectory(_rlDataDir);
+            if (_credsWatcher == null) SetupCredsWatcher();
             File.Copy(savedFile, _activeCredsPath, true);
 
             Process.Start(new ProcessStartInfo
@@ -515,13 +597,14 @@ class RuneLiteAccountManager : Form
         var candidates = new List<string>
         {
             Path.Combine(_rlAppDir, "RuneLite.exe"),
+            Path.Combine(_localAppData, "Programs", "RuneLite", "RuneLite.exe"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "RuneLite", "RuneLite.exe"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "RuneLite", "RuneLite.exe")
         };
 
         if (File.Exists(_customExeConfigPath))
         {
-            string saved = File.ReadAllText(_customExeConfigPath, Encoding.UTF8).Trim();
+            string saved = File.ReadAllText(_customExeConfigPath, Encoding.UTF8).Trim().Trim('"');
             if (!string.IsNullOrEmpty(saved)) candidates.Insert(0, saved);
         }
 
@@ -532,16 +615,57 @@ class RuneLiteAccountManager : Form
     {
         try
         {
-            foreach (string line in File.ReadAllLines(propertiesPath, Encoding.UTF8))
+            foreach (string rawLine in File.ReadAllLines(propertiesPath, Encoding.UTF8))
             {
-                if (line.StartsWith("JX_DISPLAY_NAME=", StringComparison.OrdinalIgnoreCase))
-                {
-                    return line.Substring("JX_DISPLAY_NAME=".Length).Replace("\\ ", " ").Trim();
-                }
+                string line = rawLine.TrimStart();
+                if (line.StartsWith("#") || line.StartsWith("!")) continue;
+                if (!line.StartsWith("JX_DISPLAY_NAME", StringComparison.OrdinalIgnoreCase)) continue;
+
+                int idx = "JX_DISPLAY_NAME".Length;
+                while (idx < line.Length && (line[idx] == ' ' || line[idx] == '\t')) idx++;
+                if (idx < line.Length && (line[idx] == '=' || line[idx] == ':')) idx++;
+                while (idx < line.Length && (line[idx] == ' ' || line[idx] == '\t')) idx++;
+
+                return UnescapeJavaProperty(line.Substring(idx)).Trim();
             }
         }
         catch { }
         return null;
+    }
+
+    private static string UnescapeJavaProperty(string value)
+    {
+        var sb = new StringBuilder(value.Length);
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (c == '\\' && i + 1 < value.Length)
+            {
+                char next = value[++i];
+                if (next == 'u' && i + 4 < value.Length)
+                {
+                    int code;
+                    if (int.TryParse(value.Substring(i + 1, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out code))
+                    {
+                        sb.Append( code == 0x00A0 ? ' ' : (char)code );
+                        i += 4;
+                        continue;
+                    }
+                }
+                switch (next)
+                {
+                    case 't': sb.Append('\t'); break;
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    default: sb.Append(next); break;
+                }
+            }
+            else
+            {
+                sb.Append(c);
+            }
+        }
+        return sb.ToString();
     }
 
     private string SanitizeFileName(string name)
@@ -559,6 +683,7 @@ class RuneLiteAccountManager : Form
     {
         try
         {
+            if (!File.Exists(_settingsPath)) return false;
             var serializer = new JavaScriptSerializer();
             var dict = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(_settingsPath, Encoding.UTF8));
             return GetClientArgs(dict).Contains(CredArg);
@@ -583,6 +708,15 @@ class RuneLiteAccountManager : Form
         _lblStatus.Text = msg;
     }
 
+    private static bool IsUnescapedQuote(string s, int index)
+    {
+        if (s[index] != '"') return false;
+        int backslashes = 0;
+        for (int i = index - 1; i >= 0 && s[i] == '\\'; i--)
+            backslashes++;
+        return (backslashes % 2) == 0;
+    }
+
     private static string FormatJson(string json)
     {
         var sb = new StringBuilder();
@@ -591,7 +725,7 @@ class RuneLiteAccountManager : Form
         for (int i = 0; i < json.Length; i++)
         {
             char ch = json[i];
-            if (ch == '"' && (i == 0 || json[i - 1] != '\\')) inQuotes = !inQuotes;
+            if (IsUnescapedQuote(json, i)) inQuotes = !inQuotes;
             if (inQuotes) { sb.Append(ch); continue; }
 
             switch (ch)
