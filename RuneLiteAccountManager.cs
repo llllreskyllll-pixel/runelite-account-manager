@@ -6,13 +6,22 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 class RuneLiteAccountManager : Form
 {
     private const string CredArg = "--insecure-write-credentials";
+    private static readonly int WM_SHOWEXISTING = RegisterWindowMessage("RuneLiteAccountManager_ShowExisting_v1");
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int RegisterWindowMessage(string message);
+
+    [DllImport("user32.dll")]
+    private static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
     private readonly string _userProfile;
     private readonly string _localAppData;
@@ -48,9 +57,36 @@ class RuneLiteAccountManager : Form
     [STAThread]
     static void Main()
     {
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new RuneLiteAccountManager());
+        bool createdNew;
+        using (var mutex = new Mutex(true, @"Local\RuneLiteAccountManager_SingleInstance_v1", out createdNew))
+        {
+            if (!createdNew)
+            {
+                if (WM_SHOWEXISTING != 0)
+                    PostMessage((IntPtr)0xFFFF, WM_SHOWEXISTING, IntPtr.Zero, IntPtr.Zero);
+                return;
+            }
+
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new RuneLiteAccountManager());
+            GC.KeepAlive(mutex);
+        }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (WM_SHOWEXISTING != 0 && m.Msg == WM_SHOWEXISTING)
+        {
+            if (WindowState == FormWindowState.Minimized)
+                WindowState = FormWindowState.Normal;
+            TopMost = true;
+            Show();
+            BringToFront();
+            Activate();
+            TopMost = false;
+        }
+        base.WndProc(ref m);
     }
 
     public RuneLiteAccountManager()
