@@ -4,6 +4,15 @@ All notable changes to **RuneLite Account Manager** are documented in this file.
 
 ---
 
+## [v1.1.1] - 2027-01-01 — Single-Instance Lock
+
+### Added
+- **Single-instance enforcement across Windows, macOS, and Linux**:
+  - Only **one** instance of **RuneLite Account Manager** can run at a time.
+  - Launching the app again while it is already open (even if minimized or behind another window) automatically restores and brings the existing window to the front instead of opening duplicates.
+
+---
+
 ## [v1.1.0] - 2027-01-01 — Cross-Platform Support (macOS & Linux)
 
 ### Added
