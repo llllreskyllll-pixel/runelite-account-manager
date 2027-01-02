@@ -40,7 +40,42 @@ class AccountManagerBackend:
             self.vault_dir = self.rl_data_dir / "saved-credentials"
 
         self.custom_exe_config = self.vault_dir / ".runelite-path.txt"
+        self.lock_file_path = self.vault_dir / ".instance.lock"
+        self.focus_signal_path = self.vault_dir / ".focus.signal"
+        self.web_url_path = self.vault_dir / ".web.url"
+        self._lock_handle = None
         self._ensure_vault_dir()
+
+    def acquire_single_instance(self) -> bool:
+        self._ensure_vault_dir()
+        f = open(self.lock_file_path, "a+", encoding="utf-8")
+        try:
+            if SYSTEM == "Windows":
+                import msvcrt
+
+                f.seek(0)
+                if os.path.getsize(self.lock_file_path) == 0:
+                    f.write("1")
+                    f.flush()
+                    f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self._lock_handle = f
+            try:
+                self.focus_signal_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+            return True
+        except (BlockingIOError, OSError):
+            f.close()
+            try:
+                self.focus_signal_path.write_text("focus", encoding="utf-8")
+            except Exception:
+                pass
+            return False
 
     def _ensure_vault_dir(self):
         self.vault_dir.mkdir(parents=True, exist_ok=True)
@@ -683,13 +718,24 @@ def run_tk_gui(backend: AccountManagerBackend):
 
     def poll_active_file():
         try:
+            if backend.focus_signal_path.exists():
+                try:
+                    backend.focus_signal_path.unlink()
+                except OSError:
+                    pass
+                root.deiconify()
+                root.lift()
+                root.attributes("-topmost", True)
+                root.after(120, lambda: root.attributes("-topmost", False))
+                root.focus_force()
+
             mtime = backend.active_creds_path.stat().st_mtime if backend.active_creds_path.exists() else None
             if mtime != state["last_mtime"]:
                 state["last_mtime"] = mtime
                 refresh_active()
         except Exception:
             pass
-        root.after(1500, poll_active_file)
+        root.after(800, poll_active_file)
 
     refresh_all()
     poll_active_file()
@@ -934,20 +980,43 @@ def run_web_fallback(backend: AccountManagerBackend):
     server = HTTPServer(("127.0.0.1", 0), Handler)
     port = server.server_address[1]
     url = f"http://127.0.0.1:{port}/"
+    try:
+        backend.web_url_path.write_text(url, encoding="utf-8")
+    except Exception:
+        pass
     print(f"RuneLite Account Manager running at {url} (Press Ctrl+C to stop)")
     threading.Timer(0.3, lambda: webbrowser.open(url)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        try:
+            backend.web_url_path.unlink(missing_ok=True)
+        except Exception:
+            pass
 
 
 def main():
     backend = AccountManagerBackend()
+    if not backend.acquire_single_instance():
+        if backend.web_url_path.exists():
+            try:
+                existing_url = backend.web_url_path.read_text(encoding="utf-8").strip()
+                if existing_url.startswith("http://127.0.0.1:"):
+                    webbrowser.open(existing_url)
+            except Exception:
+                pass
+        return
+
     if "--web" not in sys.argv:
         try:
             import tkinter  # noqa: F401
 
+            try:
+                backend.web_url_path.unlink(missing_ok=True)
+            except Exception:
+                pass
             run_tk_gui(backend)
             return
         except Exception as exc:
