@@ -46,4 +46,4 @@ A lightweight, standalone desktop utility for managing multiple RuneLite `creden
 
 ## Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) for full release history (`v1.1.0`, `v1.0.1`, `v1.0.0`).
+See [CHANGELOG.md](CHANGELOG.md) for full release history (`v1.1.1`, `v1.1.0`, `v1.0.1`, `v1.0.0`).
